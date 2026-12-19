@@ -53,6 +53,34 @@
 #define PMW3610_PERFORMANCE_VALUE 0x0D
 #endif
 
+// Downshift timing (formulas from the PMW3610 datasheet, as used by the ZMK
+// pmw3610 driver):
+//   RUN   -> REST1 after RUN_DOWNSHIFT   * 32 ms
+//   REST1 -> REST2 after REST1_DOWNSHIFT * 16 * REST1 period
+//   REST2 -> REST3 after REST2_DOWNSHIFT * 128 * REST2 period
+// REST periods are value * 10 ms. With force-awake off, a short REST1 stage
+// drops a briefly paused ball to 100 ms (REST2) and then 1 s (REST3)
+// sampling, so the first motion after a pause lags and feels sticky. Keep
+// REST1 (40 ms sampling) for ~9.6 s like the ZMK driver default.
+#if !defined(PMW3610_RUN_DOWNSHIFT_VALUE)
+#define PMW3610_RUN_DOWNSHIFT_VALUE 0x20 // 32 * 32 ms = ~1 s
+#endif
+#if !defined(PMW3610_REST1_RATE_VALUE)
+#define PMW3610_REST1_RATE_VALUE 0x04 // 40 ms
+#endif
+#if !defined(PMW3610_REST1_DOWNSHIFT_VALUE)
+#define PMW3610_REST1_DOWNSHIFT_VALUE 0x0F // 15 * 16 * 40 ms = 9.6 s
+#endif
+#if !defined(PMW3610_REST2_RATE_VALUE)
+#define PMW3610_REST2_RATE_VALUE 0x0A // 100 ms
+#endif
+#if !defined(PMW3610_REST2_DOWNSHIFT_VALUE)
+#define PMW3610_REST2_DOWNSHIFT_VALUE 0x01 // 128 * 100 ms = 12.8 s
+#endif
+#if !defined(PMW3610_REST3_RATE_VALUE)
+#define PMW3610_REST3_RATE_VALUE 0x64 // 1 s
+#endif
+
 //--------------------------------------------------------------------+
 // Pin Macros
 //--------------------------------------------------------------------+
@@ -249,12 +277,12 @@ bool pmw3610_init(void) {
   pmw3610_set_cpi(PMW3610_CPI);
 
   // Configure downshift and sample rates
-  pmw3610_write_reg(PMW3610_REG_RUN_DOWNSHIFT, 0x20);
-  pmw3610_write_reg(PMW3610_REG_REST1_RATE, 0x04);
-  pmw3610_write_reg(PMW3610_REG_REST1_DOWNSHIFT, 0x01);
-  pmw3610_write_reg(PMW3610_REG_REST2_RATE, 0x0A);
-  pmw3610_write_reg(PMW3610_REG_REST2_DOWNSHIFT, 0x01);
-  pmw3610_write_reg(PMW3610_REG_REST3_RATE, 0x64);
+  pmw3610_write_reg(PMW3610_REG_RUN_DOWNSHIFT, PMW3610_RUN_DOWNSHIFT_VALUE);
+  pmw3610_write_reg(PMW3610_REG_REST1_RATE, PMW3610_REST1_RATE_VALUE);
+  pmw3610_write_reg(PMW3610_REG_REST1_DOWNSHIFT, PMW3610_REST1_DOWNSHIFT_VALUE);
+  pmw3610_write_reg(PMW3610_REG_REST2_RATE, PMW3610_REST2_RATE_VALUE);
+  pmw3610_write_reg(PMW3610_REG_REST2_DOWNSHIFT, PMW3610_REST2_DOWNSHIFT_VALUE);
+  pmw3610_write_reg(PMW3610_REG_REST3_RATE, PMW3610_REST3_RATE_VALUE);
 
   init_ok = true;
   return true;
