@@ -432,6 +432,15 @@ if kb_json.pointing_device is not None and kb_json.pointing_device.enabled:
     build_flags.define("POINTING_DEVICE_X_SCALE_PERCENT", pd.x_scale)
     build_flags.define("POINTING_DEVICE_Y_SCALE_PERCENT", pd.y_scale)
 
+    if len(pd.calibration_keys) == 2:
+        for k in pd.calibration_keys:
+            if not 0 <= k < kb_json.keyboard.num_keys:
+                raise ValueError("pointing_device.calibration_keys out of range")
+        build_flags.define("POINTING_DEVICE_CALIBRATION_KEY_A", pd.calibration_keys[0])
+        build_flags.define("POINTING_DEVICE_CALIBRATION_KEY_B", pd.calibration_keys[1])
+    elif len(pd.calibration_keys) != 0:
+        raise ValueError("pointing_device.calibration_keys needs exactly 2 keys")
+
     if pd.auto_mouse_layer >= 0:
         build_flags.define("POINTING_DEVICE_AUTO_MOUSE_LAYER", pd.auto_mouse_layer)
 

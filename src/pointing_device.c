@@ -21,6 +21,7 @@
 #include "hardware/timer_api.h"
 #include "hid.h"
 #include "layout.h"
+#include "matrix.h"
 #include "sensors/pmw3610.h"
 #include "split.h"
 // Scroll mode: while the layer selected by the runtime `scroll_layer` config
@@ -94,6 +95,47 @@ static int16_t snap_acc;
 // Sub-count axis scaling remainders carried between task calls
 static int16_t scale_rem_x;
 static int16_t scale_rem_y;
+
+#if defined(POINTING_DEVICE_CALIBRATION_KEY_A) &&                              \
+    defined(POINTING_DEVICE_CALIBRATION_KEY_B)
+// Rotation calibration: hold both calibration keys for
+// POINTING_DEVICE_CALIBRATION_HOLD_MS, then roll the ball straight to the
+// right. The cursor freezes while calibrating; once enough horizontal motion
+// has been collected the drift angle is measured, stored as this side's
+// rotation and the cursor moves again (now corrected).
+#define POINTING_DEVICE_CALIBRATION_ENABLED
+#ifndef POINTING_DEVICE_CALIBRATION_HOLD_MS
+#define POINTING_DEVICE_CALIBRATION_HOLD_MS 3000
+#endif
+#ifndef POINTING_DEVICE_CALIBRATION_TIMEOUT_MS
+#define POINTING_DEVICE_CALIBRATION_TIMEOUT_MS 30000
+#endif
+// Horizontal travel to collect, in inches of ball surface (times CPI counts)
+#ifndef POINTING_DEVICE_CALIBRATION_INCHES
+#define POINTING_DEVICE_CALIBRATION_INCHES 3
+#endif
+// Largest drift angle accepted as a correction; more means the motion was
+// not a horizontal stroke, so the measurement is discarded.
+#ifndef POINTING_DEVICE_CALIBRATION_MAX_DEG
+#define POINTING_DEVICE_CALIBRATION_MAX_DEG 30
+#endif
+
+typedef enum {
+  CALIB_IDLE = 0,
+  CALIB_HOLDING,
+  CALIB_RUNNING,
+  // Finished or cancelled; wait for both keys to be released before arming
+  // again so a still-held combo does not restart calibration.
+  CALIB_WAIT_RELEASE,
+} calib_state_t;
+
+static calib_state_t calib_state;
+static uint32_t calib_timer;
+// Pre-rotation motion collected while calibrating. Left strokes are folded
+// onto the right (both axes negated) so rolling back and forth still works.
+static int32_t calib_sum_x;
+static int32_t calib_sum_y;
+#endif
 
 //--------------------------------------------------------------------+
 // Helpers
@@ -267,6 +309,20 @@ static void pointing_device_apply_orientation(int16_t *dx, int16_t *dy) {
   if (runtime_side.invert_y)
     y = -y;
 
+#if defined(POINTING_DEVICE_CALIBRATION_ENABLED)
+  if (calib_state == CALIB_RUNNING) {
+    // Measure in the oriented, unrotated frame so the stored rotation
+    // replaces (not stacks on) any previous correction.
+    if (x >= 0) {
+      calib_sum_x += x;
+      calib_sum_y += y;
+    } else {
+      calib_sum_x -= x;
+      calib_sum_y -= y;
+    }
+  }
+#endif
+
   // Axis rotation in Q15 fixed point. Sub-count rounding remainders carry
   // over between task calls so slow drags do not lose motion.
   if (rot_sin_q15 != 0 || rot_cos_q15 != 32767) {
@@ -368,6 +424,111 @@ static void pointing_device_send_scroll(int16_t dx, int16_t dy) {
     wheel -= w16;
   }
 }
+
+#if defined(POINTING_DEVICE_CALIBRATION_ENABLED)
+// Drift angle in whole degrees (0..90) of the vector (sx >= 0, |sy|), found
+// by picking the LUT angle whose tangent is closest to |sy| / sx.
+static uint8_t pointing_device_calib_angle(int32_t sx, int32_t sy_abs) {
+  uint8_t best = 0;
+  int64_t best_err = -1;
+  for (uint8_t d = 0; d <= 90; d++) {
+    // sin(d) * sx - cos(d) * |sy| is zero at the exact angle
+    int64_t err = (int64_t)sin_q15_lut[d] * sx -
+                  (int64_t)sin_q15_lut[90 - d] * sy_abs;
+    if (err < 0)
+      err = -err;
+    if (best_err < 0 || err < best_err) {
+      best_err = err;
+      best = d;
+    }
+  }
+  return best;
+}
+
+static void pointing_device_calib_finish(void) {
+  calib_state = CALIB_WAIT_RELEASE;
+  const int32_t sy_abs = calib_sum_y < 0 ? -calib_sum_y : calib_sum_y;
+  const uint8_t drift = pointing_device_calib_angle(calib_sum_x, sy_abs);
+  if (drift > POINTING_DEVICE_CALIBRATION_MAX_DEG)
+    return;
+
+  // A positive sum_y means rightward motion drifts down the screen, i.e. it
+  // is already rotated clockwise; a positive rotation_deg rotates clockwise,
+  // so cancel it with the opposite angle.
+  uint16_t rotation = 0;
+  if (drift != 0)
+    rotation = calib_sum_y > 0 ? (uint16_t)(360 - drift) : drift;
+
+  pointing_side_config_t cfg = runtime_side;
+  cfg.rotation_deg = rotation;
+  const uint8_t side = pointing_device_my_side();
+  if (side != POINTING_SIDE_LEFT && side != POINTING_SIDE_RIGHT)
+    return;
+  if (EECONFIG_WRITE_N(pointing_side[side - 1u], &cfg, sizeof(cfg)))
+    // Applies locally (resetting the carry-over state) and relays to the
+    // other half so both EEPROM side tables converge.
+    pointing_device_set_side_config(side, &cfg);
+}
+
+// Track the calibration key combo and the running calibration. Returns true
+// while calibrating, so the caller swallows cursor output.
+static bool pointing_device_calib_task(void) {
+#if defined(SPLIT_KEYBOARD)
+  // Key state and HID live on the master; the measurement needs the local
+  // sensor, so only a sensor-carrying master can calibrate.
+  if (!split_is_master() || !POINTING_DEVICE_ON_THIS_HALF) {
+    calib_state = CALIB_IDLE;
+    return false;
+  }
+#endif
+  const bool combo = key_matrix[POINTING_DEVICE_CALIBRATION_KEY_A].is_pressed &&
+                     key_matrix[POINTING_DEVICE_CALIBRATION_KEY_B].is_pressed;
+
+  switch (calib_state) {
+  case CALIB_IDLE:
+    if (combo) {
+      calib_state = CALIB_HOLDING;
+      calib_timer = timer_read();
+    }
+    return false;
+
+  case CALIB_HOLDING:
+    if (!combo) {
+      calib_state = CALIB_IDLE;
+    } else if (timer_elapsed(calib_timer) >=
+               POINTING_DEVICE_CALIBRATION_HOLD_MS) {
+      calib_state = CALIB_RUNNING;
+      calib_timer = timer_read();
+      calib_sum_x = 0;
+      calib_sum_y = 0;
+      return true;
+    }
+    return false;
+
+  case CALIB_RUNNING: {
+    const int32_t needed = (int32_t)pointing_device_effective_cpi(
+                               runtime_config.cpi) *
+                           POINTING_DEVICE_CALIBRATION_INCHES;
+    if (calib_sum_x >= needed) {
+      pointing_device_calib_finish();
+      return false;
+    }
+    if (timer_elapsed(calib_timer) >= POINTING_DEVICE_CALIBRATION_TIMEOUT_MS) {
+      // Not enough motion: give up and keep the previous rotation.
+      calib_state = CALIB_WAIT_RELEASE;
+      return false;
+    }
+    return true;
+  }
+
+  default: // CALIB_WAIT_RELEASE
+    if (!key_matrix[POINTING_DEVICE_CALIBRATION_KEY_A].is_pressed &&
+        !key_matrix[POINTING_DEVICE_CALIBRATION_KEY_B].is_pressed)
+      calib_state = CALIB_IDLE;
+    return false;
+  }
+}
+#endif
 
 //--------------------------------------------------------------------+
 // Public API
@@ -605,6 +766,11 @@ void pointing_device_task(void) {
     local_dy = 0;
     remote_dx = 0;
     remote_dy = 0;
+#if defined(POINTING_DEVICE_CALIBRATION_ENABLED)
+    // Calibration measures the motion itself; keep the cursor still.
+    if (pointing_device_calib_task())
+      return;
+#endif
     const bool scroll_mode = pointing_device_in_scroll_mode();
 #if defined(POINTING_DEVICE_AUTO_MOUSE_LAYER)
     // Enable AML from the USB master's combined motion so slave-side sensor
@@ -627,6 +793,10 @@ void pointing_device_task(void) {
   local_dy = 0;
   // Non-split builds always own layer state locally. Samples were already
   // oriented at accumulation time.
+#if defined(POINTING_DEVICE_CALIBRATION_ENABLED)
+  if (pointing_device_calib_task())
+    return;
+#endif
   const bool scroll_mode = pointing_device_in_scroll_mode();
 #if defined(POINTING_DEVICE_AUTO_MOUSE_LAYER)
   if (!scroll_mode && (total_dx != 0 || total_dy != 0))

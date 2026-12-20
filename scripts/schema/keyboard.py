@@ -246,6 +246,11 @@ class KeyboardPointingDevice(StrictBaseModel):
     # against the ball surface).
     x_scale: int = Field(default=100, ge=25, le=400)
     y_scale: int = Field(default=100, ge=25, le=400)
+    # Two key indices that, held together for ~3 s, start the rotation
+    # calibration: roll the ball straight to the right and the firmware
+    # measures the drift angle and stores it as the side rotation. Only
+    # supported when the sensor is on the USB (master) half. Empty disables it.
+    calibration_keys: list[int] = Field(default_factory=list, max_length=2)
     # Layer to temporarily activate when the sensor is moved (-1 to disable)
     auto_mouse_layer: int = Field(default=-1, ge=-1, le=7)
     # While this layer is active, pointer movement is sent as scroll (wheel)
