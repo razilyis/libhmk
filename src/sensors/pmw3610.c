@@ -62,10 +62,11 @@
 //   RUN   -> REST1 after RUN_DOWNSHIFT   * 32 ms
 //   REST1 -> REST2 after REST1_DOWNSHIFT * 16 * REST1 period
 //   REST2 -> REST3 after REST2_DOWNSHIFT * 128 * REST2 period
-// REST periods are value * 10 ms. With force-awake off, a short REST1 stage
-// drops a briefly paused ball to 100 ms (REST2) and then 1 s (REST3)
-// sampling, so the first motion after a pause lags and feels sticky. Keep
-// REST1 (40 ms sampling) for ~9.6 s like the ZMK driver default.
+// REST periods are value * 10 ms. The keyboard is USB-powered, so power
+// saving is not needed: slow REST2/REST3 sampling (100 ms / 1 s) only made
+// the first motion after a pause lag and arrive as one jump. Every REST stage
+// samples at 40 ms instead. Force-awake (staying in RUN) is not used because
+// it made a resting ball drift.
 #if !defined(PMW3610_RUN_DOWNSHIFT_VALUE)
 #define PMW3610_RUN_DOWNSHIFT_VALUE 0x20 // 32 * 32 ms = ~1 s
 #endif
@@ -73,16 +74,16 @@
 #define PMW3610_REST1_RATE_VALUE 0x04 // 40 ms
 #endif
 #if !defined(PMW3610_REST1_DOWNSHIFT_VALUE)
-#define PMW3610_REST1_DOWNSHIFT_VALUE 0x0F // 15 * 16 * 40 ms = 9.6 s
+#define PMW3610_REST1_DOWNSHIFT_VALUE 0xFF // 255 * 16 * 40 ms = ~163 s
 #endif
 #if !defined(PMW3610_REST2_RATE_VALUE)
-#define PMW3610_REST2_RATE_VALUE 0x0A // 100 ms
+#define PMW3610_REST2_RATE_VALUE 0x04 // 40 ms, same as REST1
 #endif
 #if !defined(PMW3610_REST2_DOWNSHIFT_VALUE)
-#define PMW3610_REST2_DOWNSHIFT_VALUE 0x01 // 128 * 100 ms = 12.8 s
+#define PMW3610_REST2_DOWNSHIFT_VALUE 0xFF // 255 * 128 * 40 ms
 #endif
 #if !defined(PMW3610_REST3_RATE_VALUE)
-#define PMW3610_REST3_RATE_VALUE 0x64 // 1 s
+#define PMW3610_REST3_RATE_VALUE 0x04 // 40 ms, same as REST1
 #endif
 
 #if !defined(PMW3610_MAX_DELTA)
