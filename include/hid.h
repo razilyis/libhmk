@@ -84,3 +84,17 @@ void hid_mouse_scroll(int8_t wheel, int8_t pan);
  * @return None
  */
 void hid_send_mouse_report(void);
+
+/**
+ * @brief Current keyboard report modifier bits
+ *
+ * @return HID modifier bitmask (bit 0 LCtrl ... bit 7 RGUI)
+ */
+uint8_t hid_get_modifiers(void);
+
+/**
+ * @brief Number of non-modifier keyboard keys currently in the report
+ *
+ * @return Key count (6-KRO view, saturates at 6)
+ */
+uint8_t hid_get_num_keys(void);

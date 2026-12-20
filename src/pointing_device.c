@@ -21,7 +21,6 @@
 #include "hardware/timer_api.h"
 #include "hid.h"
 #include "layout.h"
-#include "matrix.h"
 #include "sensors/pmw3610.h"
 #include "split.h"
 // Scroll mode: while the layer selected by the runtime `scroll_layer` config
@@ -96,9 +95,8 @@ static int16_t snap_acc;
 static int16_t scale_rem_x;
 static int16_t scale_rem_y;
 
-#if defined(POINTING_DEVICE_CALIBRATION_KEY_A) &&                              \
-    defined(POINTING_DEVICE_CALIBRATION_KEY_B)
-// Rotation calibration: hold both calibration keys for
+#if defined(POINTING_DEVICE_CALIBRATION)
+// Rotation calibration: hold Shift + GUI (either side, no other key) for
 // POINTING_DEVICE_CALIBRATION_HOLD_MS, then roll the ball straight to the
 // right. The cursor freezes while calibrating; once enough horizontal motion
 // has been collected the drift angle is measured, stored as this side's
@@ -481,8 +479,13 @@ static bool pointing_device_calib_task(void) {
     return false;
   }
 #endif
-  const bool combo = key_matrix[POINTING_DEVICE_CALIBRATION_KEY_A].is_pressed &&
-                     key_matrix[POINTING_DEVICE_CALIBRATION_KEY_B].is_pressed;
+  // Shift + GUI and nothing else: judged on the resolved HID report so it
+  // follows the user's keymap rather than physical key positions.
+  const uint8_t mods = hid_get_modifiers();
+  const bool shift = (mods & 0x22) != 0;
+  const bool gui = (mods & 0x88) != 0;
+  const bool others = (mods & 0x55) != 0 || hid_get_num_keys() != 0;
+  const bool combo = shift && gui && !others;
 
   switch (calib_state) {
   case CALIB_IDLE:
@@ -522,8 +525,7 @@ static bool pointing_device_calib_task(void) {
   }
 
   default: // CALIB_WAIT_RELEASE
-    if (!key_matrix[POINTING_DEVICE_CALIBRATION_KEY_A].is_pressed &&
-        !key_matrix[POINTING_DEVICE_CALIBRATION_KEY_B].is_pressed)
+    if ((hid_get_modifiers() & 0xAA) == 0)
       calib_state = CALIB_IDLE;
     return false;
   }

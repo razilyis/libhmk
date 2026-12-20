@@ -111,6 +111,10 @@ static void hid_send_hid_report(uint8_t starting_report_id) {
 
 void hid_init(void) {}
 
+uint8_t hid_get_modifiers(void) { return kb_report.modifiers; }
+
+uint8_t hid_get_num_keys(void) { return (uint8_t)num_6kro_keys; }
+
 void hid_keycode_add(uint8_t keycode) {
   const uint16_t hid_code = keycode_to_hid[keycode];
 

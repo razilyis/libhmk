@@ -42,7 +42,7 @@
     "invert_y": true,
     "x_scale": 100,
     "y_scale": 120,
-    "calibration_keys": [57, 60],
+    "calibration": true,
     "auto_mouse_layer": 2,
     "scroll_layer": 3
   },
