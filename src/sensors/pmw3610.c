@@ -19,6 +19,7 @@
 
 #include "hardware/hardware.h"
 #include "hardware/spi_api.h"
+#include "hardware/timer_api.h"
 
 //--------------------------------------------------------------------+
 // Configuration
@@ -81,6 +82,25 @@
 #define PMW3610_REST3_RATE_VALUE 0x64 // 1 s
 #endif
 
+#if !defined(PMW3610_MAX_DELTA)
+// Largest believable per-frame delta (counts per 4 ms frame). 64 counts at
+// 800 CPI is ~0.5 m/s of ball surface; larger values are treated as a
+// corrupted read and dropped so a bad frame cannot fling the cursor.
+#define PMW3610_MAX_DELTA 64
+#endif
+
+#if !defined(PMW3610_MOTION_THRESHOLD)
+// While idle, frames whose largest axis is below this many counts are
+// treated as sensor noise, so a resting ball cannot creep the cursor. Once
+// real motion starts every frame passes until the ball has been still for
+// PMW3610_IDLE_MS. 0 disables the filter.
+#define PMW3610_MOTION_THRESHOLD 2
+#endif
+
+#if !defined(PMW3610_IDLE_MS)
+#define PMW3610_IDLE_MS 100
+#endif
+
 //--------------------------------------------------------------------+
 // Pin Macros
 //--------------------------------------------------------------------+
@@ -93,6 +113,9 @@
 //--------------------------------------------------------------------+
 
 static bool init_ok = false;
+// Time of the last accepted motion frame, for the idle noise filter
+static uint32_t last_motion_time;
+static bool moving = false;
 
 //--------------------------------------------------------------------+
 // Helpers
@@ -322,6 +345,22 @@ bool pmw3610_read_motion(int16_t *dx, int16_t *dy) {
   // pointing_device.c from the persisted pointing configuration; the sensor
   // driver reports raw counts. make.py seeds the persisted defaults from the
   // keyboard.json angle/swap_xy/invert_x/invert_y values.
+
+  const int16_t ax = x < 0 ? -x : x;
+  const int16_t ay = y < 0 ? -y : y;
+
+  // Drop implausible jumps (corrupted burst data).
+  if (ax > PMW3610_MAX_DELTA || ay > PMW3610_MAX_DELTA)
+    return false;
+
+  if (moving && timer_elapsed(last_motion_time) >= PMW3610_IDLE_MS)
+    moving = false;
+  // Idle noise filter: a resting ball must move at least the threshold in one
+  // frame before motion is reported.
+  if (!moving && (ax > ay ? ax : ay) < PMW3610_MOTION_THRESHOLD)
+    return false;
+  moving = true;
+  last_motion_time = timer_read();
 
   *dx = x;
   *dy = y;
