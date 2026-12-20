@@ -40,8 +40,11 @@
 // this firmware uses a busy-wait loop with microsecond granularity.
 #define T_NCS_SCLK_US 1    // 120 ns, NCS low to first SCLK
 #define T_SCLK_NCS_WR_US 10 // 10 us, last SCLK to NCS high for writes
-#define T_SRAD_US 4        // 4 us, address write to data read
-#define T_SRAD_MOTBR_US 4  // 4 us, burst address to data read
+// tSRAD: the 3-wire bus shifts the data by a bit when the first data byte
+// follows the address too quickly, producing garbage deltas (cursor jumps).
+// 35 us matches the hardened ZMK pmw3610 driver.
+#define T_SRAD_US 35       // address write to data read
+#define T_SRAD_MOTBR_US 35 // burst address to data read
 #define T_SRX_US 1         // 250 ns, last SCLK to NCS high for reads
 #define T_SWX_US 30        // 30 us, NCS high to next NCS low for writes
 #define T_BEXIT_US 1       // 250 ns, last SCLK to NCS high for burst reads
@@ -180,11 +183,13 @@ static void pmw3610_write_reg(uint8_t reg, uint8_t value) {
   pmw3610_spi_clock_off();
 }
 
-// Only register writes need the SPI clock request; reads (including the
-// motion burst) work with the clock gated, so skipping the request avoids the
-// clock-on settle delay on every read.
+// Reads request the SPI clock too: reading with the clock gated was the
+// lighter path, but it left room for corrupted samples (cursor jumps).
 static uint8_t pmw3610_read_reg(uint8_t reg) {
-  return pmw3610_read_reg_internal(reg);
+  pmw3610_spi_clock_on();
+  const uint8_t value = pmw3610_read_reg_internal(reg);
+  pmw3610_spi_clock_off();
+  return value;
 }
 
 void pmw3610_set_cpi(uint16_t cpi) {
@@ -220,6 +225,7 @@ void pmw3610_set_enabled(bool enabled) {
 }
 
 static void pmw3610_read_burst(uint8_t reg, uint8_t *buf, uint8_t len) {
+  pmw3610_spi_clock_on();
   CS_LOW();
   pmw3610_delay_us(T_NCS_SCLK_US);
   // In 3-wire mode the bidirectional SDIO pin must be driven while sending
@@ -232,6 +238,7 @@ static void pmw3610_read_burst(uint8_t reg, uint8_t *buf, uint8_t len) {
     buf[i] = pmw3610_read_byte();
   pmw3610_delay_us(T_BEXIT_US);
   CS_HIGH();
+  pmw3610_spi_clock_off();
 }
 
 //--------------------------------------------------------------------+
@@ -327,6 +334,9 @@ bool pmw3610_read_motion(int16_t *dx, int16_t *dy) {
 
   if ((buf[0] & 0x80) == 0)
     return false;
+  // FAULT (bit 6): the frame's deltas are not trustworthy.
+  if (buf[0] & 0x40)
+    return false;
 
   uint16_t x_raw = (uint16_t)(buf[PMW3610_BURST_X_L_POS] |
                               ((buf[PMW3610_BURST_XY_H_POS] & 0xF0) << 4));
@@ -350,7 +360,7 @@ bool pmw3610_read_motion(int16_t *dx, int16_t *dy) {
   const int16_t ay = y < 0 ? -y : y;
 
   // Drop implausible jumps (corrupted burst data).
-  if (ax > PMW3610_MAX_DELTA || ay > PMW3610_MAX_DELTA)
+  if (ax >= PMW3610_MAX_DELTA || ay >= PMW3610_MAX_DELTA)
     return false;
 
   if (moving && timer_elapsed(last_motion_time) >= PMW3610_IDLE_MS)
