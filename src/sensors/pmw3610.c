@@ -93,15 +93,17 @@
 #endif
 
 #if !defined(PMW3610_MOTION_THRESHOLD)
-// While idle, frames whose largest axis is below this many counts are
-// treated as sensor noise, so a resting ball cannot creep the cursor. Once
-// real motion starts every frame passes until the ball has been still for
-// PMW3610_IDLE_MS. 0 disables the filter.
-#define PMW3610_MOTION_THRESHOLD 2
+// Drift filter (same as the ZMK pmw3610 driver's motion-threshold): small
+// samples (both axes <= threshold) are held per axis and released with their
+// full distance once the same direction exceeds the threshold, so slow
+// deliberate motion is not lost or delayed noticeably. Held counts are
+// dropped on a direction reversal or after PMW3610_MOTION_THRESHOLD_TIMEOUT_MS
+// without motion, which removes isolated noise counts. 0 disables it.
+#define PMW3610_MOTION_THRESHOLD 1
 #endif
 
-#if !defined(PMW3610_IDLE_MS)
-#define PMW3610_IDLE_MS 100
+#if !defined(PMW3610_MOTION_THRESHOLD_TIMEOUT_MS)
+#define PMW3610_MOTION_THRESHOLD_TIMEOUT_MS 500
 #endif
 
 //--------------------------------------------------------------------+
@@ -116,9 +118,30 @@
 //--------------------------------------------------------------------+
 
 static bool init_ok = false;
-// Time of the last accepted motion frame, for the idle noise filter
-static uint32_t last_motion_time;
-static bool moving = false;
+// Drift filter state
+static int16_t drift_x_pending;
+static int16_t drift_y_pending;
+static uint32_t drift_last_motion;
+
+static int16_t pmw3610_drift_axis(int16_t value, int16_t *pending,
+                                  bool small) {
+  if (value == 0)
+    return 0;
+  // A reversal cancels what was held: back-and-forth jitter never escapes.
+  if ((*pending > 0 && value < 0) || (*pending < 0 && value > 0))
+    *pending = 0;
+  if (!small) {
+    const int16_t out = (int16_t)(value + *pending);
+    *pending = 0;
+    return out;
+  }
+  *pending = (int16_t)(*pending + value);
+  if ((*pending < 0 ? -*pending : *pending) <= PMW3610_MOTION_THRESHOLD)
+    return 0;
+  const int16_t out = *pending;
+  *pending = 0;
+  return out;
+}
 
 //--------------------------------------------------------------------+
 // Helpers
@@ -363,14 +386,19 @@ bool pmw3610_read_motion(int16_t *dx, int16_t *dy) {
   if (ax >= PMW3610_MAX_DELTA || ay >= PMW3610_MAX_DELTA)
     return false;
 
-  if (moving && timer_elapsed(last_motion_time) >= PMW3610_IDLE_MS)
-    moving = false;
-  // Idle noise filter: a resting ball must move at least the threshold in one
-  // frame before motion is reported.
-  if (!moving && (ax > ay ? ax : ay) < PMW3610_MOTION_THRESHOLD)
+#if PMW3610_MOTION_THRESHOLD > 0
+  if (timer_elapsed(drift_last_motion) > PMW3610_MOTION_THRESHOLD_TIMEOUT_MS) {
+    drift_x_pending = 0;
+    drift_y_pending = 0;
+  }
+  drift_last_motion = timer_read();
+  const bool small =
+      ax <= PMW3610_MOTION_THRESHOLD && ay <= PMW3610_MOTION_THRESHOLD;
+  x = pmw3610_drift_axis(x, &drift_x_pending, small);
+  y = pmw3610_drift_axis(y, &drift_y_pending, small);
+  if (x == 0 && y == 0)
     return false;
-  moving = true;
-  last_motion_time = timer_read();
+#endif
 
   *dx = x;
   *dy = y;
