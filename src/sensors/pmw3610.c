@@ -96,10 +96,10 @@
 #if !defined(PMW3610_MOTION_THRESHOLD)
 // Drift filter (same as the ZMK pmw3610 driver's motion-threshold): small
 // samples (both axes <= threshold) are held per axis and released with their
-// full distance once the same direction exceeds the threshold, so slow
-// deliberate motion is not lost or delayed noticeably. Held counts are
-// dropped on a direction reversal or after PMW3610_MOTION_THRESHOLD_TIMEOUT_MS
-// without motion, which removes isolated noise counts. 0 disables it.
+// full distance once their net sum exceeds the threshold, so slow deliberate
+// motion is not lost or delayed noticeably. Reversals cancel against what is
+// held, and held counts are dropped after PMW3610_MOTION_THRESHOLD_TIMEOUT_MS
+// without motion, which removes jitter and isolated noise. 0 disables it.
 #define PMW3610_MOTION_THRESHOLD 1
 #endif
 
@@ -128,9 +128,10 @@ static int16_t pmw3610_drift_axis(int16_t value, int16_t *pending,
                                   bool small) {
   if (value == 0)
     return 0;
-  // A reversal cancels what was held: back-and-forth jitter never escapes.
-  if ((*pending > 0 && value < 0) || (*pending < 0 && value > 0))
-    *pending = 0;
+  // Held counts are netted, not wiped, on a reversal: +1/-1 jitter cancels
+  // out and never escapes, while slow real motion on a noisy axis (e.g.
+  // +1, +1, -1, +1) still nets forward. Wiping on every reversal made slow
+  // motion on a jittery axis never move at all.
   if (!small) {
     const int16_t out = (int16_t)(value + *pending);
     *pending = 0;
